@@ -22,7 +22,13 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import JustSmartAuthError, JustSmartManifest, JustSmartUpdateClient, JustSmartUpdaterError
+from .api import (
+    JustSmartAuthError,
+    JustSmartManifest,
+    JustSmartProductNotLicensedError,
+    JustSmartUpdateClient,
+    JustSmartUpdaterError,
+)
 from .const import (
     ATTR_CACHE_HINT,
     ATTR_INSTALLED_SHA256,
@@ -138,7 +144,10 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
     async def _async_update_data(self) -> JustSmartManifest:
         try:
             cards = await self.client.async_get_manifest(PRODUCT_CARDS)
-            self.building_manager_manifest = await self.client.async_get_manifest(PRODUCT_BUILDING_MANAGER)
+            try:
+                self.building_manager_manifest = await self.client.async_get_manifest(PRODUCT_BUILDING_MANAGER)
+            except JustSmartProductNotLicensedError:
+                self.building_manager_manifest = None
             return cards
         except JustSmartAuthError as err:
             raise UpdateFailed(f"Lizenz ungültig: {err}") from err
@@ -248,11 +257,22 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
             files = [item for item in archive.infolist() if not item.is_dir()]
             if not files or len(files) > 100 or sum(item.file_size for item in files) > 10 * 1024 * 1024:
                 raise JustSmartUpdaterError("Building-Manager-Paket hat eine ungültige Größe")
+            seen: set[str] = set()
             for item in files:
                 path = PurePosixPath(item.filename)
                 mode = item.external_attr >> 16
-                if path.is_absolute() or ".." in path.parts or stat.S_ISLNK(mode):
+                normalized = path.as_posix()
+                file_type = stat.S_IFMT(mode)
+                if (
+                    "\\" in item.filename
+                    or path.is_absolute()
+                    or ".." in path.parts
+                    or normalized in seen
+                    or stat.S_ISLNK(mode)
+                    or file_type not in {0, stat.S_IFREG}
+                ):
                     raise JustSmartUpdaterError("Unsicherer Dateipfad im Building-Manager-Paket")
+                seen.add(normalized)
                 if not path.parts or path.parts[0] in {"custom_components", BUILDING_MANAGER_DOMAIN}:
                     raise JustSmartUpdaterError("Ungültige Verzeichnisstruktur im Building-Manager-Paket")
                 output = destination.joinpath(*path.parts)
@@ -271,6 +291,13 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
         for required in ("__init__.py", "config_flow.py", "coordinator.py", "demand.py"):
             if not (destination / required).is_file():
                 raise JustSmartUpdaterError(f"Building-Manager-Paket unvollständig: {required}")
+        for source in destination.rglob("*.py"):
+            try:
+                compile(source.read_text(encoding="utf-8"), str(source), "exec")
+            except (OSError, UnicodeError, SyntaxError) as err:
+                raise JustSmartUpdaterError(
+                    f"Python-Datei im Building-Manager-Paket ist ungültig: {source.name}"
+                ) from err
 
     def _write_release(self, content: bytes, manifest: JustSmartManifest, digest: str) -> Path | None:
         target = Path(self.target_path)

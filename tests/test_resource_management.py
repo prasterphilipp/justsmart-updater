@@ -72,6 +72,7 @@ from custom_components.justsmart_updater.coordinator import JustSmartUpdaterCoor
 from custom_components.justsmart_updater.api import (  # noqa: E402
     JustSmartLicenseInfo,
     JustSmartManifest,
+    JustSmartUpdateClient,
     JustSmartUpdaterError,
 )
 
@@ -243,3 +244,43 @@ def test_detects_manually_installed_building_manager_version(tmp_path):
     )
 
     assert coord._read_building_manager_version() == "0.2.0"
+
+
+def test_rejects_invalid_python_in_building_manager_package(tmp_path):
+    coord = JustSmartUpdaterCoordinator.__new__(JustSmartUpdaterCoordinator)
+    content = _building_manager_zip(extra={"broken.py": "def broken("})
+    destination = tmp_path / "staging"
+    destination.mkdir()
+
+    try:
+        coord._extract_building_manager_zip(content, destination, "0.2.0")
+    except JustSmartUpdaterError as err:
+        assert "Python-Datei" in str(err)
+    else:
+        raise AssertionError("invalid Python package accepted")
+
+
+def test_rejects_cross_origin_download_url():
+    client = JustSmartUpdateClient(
+        None,
+        {"license_key": "test", "update_url": "https://updates.justsmart.at"},
+    )
+
+    try:
+        client._validate_download_url("https://evil.example/package.zip")
+    except JustSmartUpdaterError as err:
+        assert "konfigurierten Update-Server" in str(err)
+    else:
+        raise AssertionError("cross-origin download accepted")
+
+
+def test_rejects_insecure_non_loopback_update_server():
+    try:
+        JustSmartUpdateClient(
+            None,
+            {"license_key": "test", "update_url": "http://updates.example"},
+        )
+    except JustSmartUpdaterError as err:
+        assert "HTTPS" in str(err)
+    else:
+        raise AssertionError("insecure update server accepted")

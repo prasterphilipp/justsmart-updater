@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ipaddress
 from typing import Any
+from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientResponseError, ClientSession
 
 from .const import CONF_LICENSE_KEY, CONF_UPDATE_URL, PRODUCT_CARDS
+
+MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
 
 
 class JustSmartUpdaterError(Exception):
@@ -20,10 +24,12 @@ class JustSmartConnectionError(JustSmartUpdaterError):
     """Update server could not be reached."""
 
 
+class JustSmartProductNotLicensedError(JustSmartUpdaterError):
+    """Requested product is not part of the license."""
+
+
 @dataclass(slots=True)
 class JustSmartLicenseInfo:
-    """License metadata returned by the update server."""
-
     customer: str | None
     status: str | None
     expires_at: str | None
@@ -58,7 +64,6 @@ class JustSmartManifest:
 
     @property
     def license_customer(self) -> str | None:
-        """Backward-compatible shortcut for existing entity attributes."""
         return self.license.customer
 
     @classmethod
@@ -90,6 +95,7 @@ class JustSmartUpdateClient:
         self._session = session
         self._license_key = str(config[CONF_LICENSE_KEY])
         self._base_url = str(config[CONF_UPDATE_URL]).rstrip("/")
+        self._validate_base_url()
 
     @property
     def headers(self) -> dict[str, str]:
@@ -102,9 +108,11 @@ class JustSmartUpdateClient:
                 if response.status in (401, 403):
                     detail = await _response_detail(response)
                     raise JustSmartAuthError(detail)
+                if response.status == 404 and product != PRODUCT_CARDS:
+                    raise JustSmartProductNotLicensedError("Produkt nicht freigeschaltet")
                 response.raise_for_status()
                 data = await response.json()
-        except JustSmartAuthError:
+        except (JustSmartAuthError, JustSmartProductNotLicensedError):
             raise
         except (ClientResponseError, ClientError, TimeoutError) as err:
             raise JustSmartConnectionError(str(err)) from err
@@ -116,19 +124,53 @@ class JustSmartUpdateClient:
             raise JustSmartUpdaterError(f"Ungültiges Manifest: {err}") from err
 
     async def async_download(self, manifest: JustSmartManifest) -> bytes:
+        self._validate_download_url(manifest.download_url)
         try:
-            async with self._session.get(manifest.download_url, headers=self.headers, timeout=120) as response:
+            async with self._session.get(
+                manifest.download_url,
+                headers=self.headers,
+                timeout=120,
+                allow_redirects=False,
+            ) as response:
                 if response.status in (401, 403):
                     detail = await _response_detail(response)
                     raise JustSmartAuthError(detail)
+                if 300 <= response.status < 400:
+                    raise JustSmartConnectionError("Download-Weiterleitungen sind nicht erlaubt")
                 response.raise_for_status()
-                return await response.read()
-        except JustSmartAuthError:
+                if manifest.size is not None and manifest.size > MAX_DOWNLOAD_BYTES:
+                    raise JustSmartUpdaterError("Update-Paket ist zu groß")
+                content = bytearray()
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    content.extend(chunk)
+                    if len(content) > MAX_DOWNLOAD_BYTES:
+                        raise JustSmartUpdaterError("Update-Paket ist zu groß")
+                if manifest.size is not None and len(content) != manifest.size:
+                    raise JustSmartUpdaterError("Download-Größe stimmt nicht mit dem Manifest überein")
+                return bytes(content)
+        except (JustSmartAuthError, JustSmartConnectionError, JustSmartUpdaterError):
             raise
         except (ClientResponseError, ClientError, TimeoutError) as err:
             raise JustSmartConnectionError(str(err)) from err
         except Exception as err:
             raise JustSmartUpdaterError(str(err)) from err
+
+    def _validate_base_url(self) -> None:
+        parsed = urlsplit(self._base_url)
+        if parsed.scheme == "https" and parsed.hostname:
+            return
+        try:
+            is_loopback = parsed.hostname is not None and ipaddress.ip_address(parsed.hostname).is_loopback
+        except ValueError:
+            is_loopback = parsed.hostname == "localhost"
+        if parsed.scheme != "http" or not is_loopback:
+            raise JustSmartUpdaterError("Update-Server muss HTTPS verwenden")
+
+    def _validate_download_url(self, url: str) -> None:
+        base = urlsplit(self._base_url)
+        target = urlsplit(url)
+        if (target.scheme, target.netloc) != (base.scheme, base.netloc):
+            raise JustSmartUpdaterError("Download-Adresse gehört nicht zum konfigurierten Update-Server")
 
 
 async def _response_detail(response) -> str:

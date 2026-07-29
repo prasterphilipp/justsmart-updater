@@ -23,12 +23,10 @@ from .coordinator import JustSmartUpdaterCoordinator
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator: JustSmartUpdaterCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        [
-            JustSmartCardsUpdateEntity(coordinator, entry),
-            JustSmartBuildingManagerUpdateEntity(coordinator, entry),
-        ]
-    )
+    entities = [JustSmartCardsUpdateEntity(coordinator, entry)]
+    if coordinator.building_manager_manifest is not None:
+        entities.append(JustSmartBuildingManagerUpdateEntity(coordinator, entry))
+    async_add_entities(entities)
 
 
 class JustSmartCardsUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator], UpdateEntity):
