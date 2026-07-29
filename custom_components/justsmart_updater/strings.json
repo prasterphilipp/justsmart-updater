@@ -1,0 +1,45 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up JustSmart Updater",
+        "description": "Enter your JustSmart license key. The updater downloads approved JustSmart Cards and Building Manager releases from updates.justsmart.at.",
+        "data": {
+          "license_key": "License key",
+          "update_url": "Update server URL",
+          "channel": "Update channel"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the JustSmart update server.",
+      "invalid_license": "The license key is invalid, inactive, or expired.",
+      "unknown": "Unexpected error. Check Home Assistant logs."
+    },
+    "abort": {
+      "already_configured": "JustSmart Updater is already configured."
+    }
+  },
+  "entity": {
+    "update": {
+      "cards": {"name": "Cards"},
+      "building_manager": {"name": "Building Manager"}
+    },
+    "button": {
+      "update_installieren": {"name": "Install update"},
+      "update_prufen": {"name": "Check for update"},
+      "rollback_ausfuhren": {"name": "Run rollback"}
+    },
+    "select": {
+      "rollback_version": {"name": "Rollback version"}
+    },
+    "sensor": {
+      "installierte_version": {"name": "Installed version"},
+      "verfugbare_version": {"name": "Available version"},
+      "kunde": {"name": "Customer"},
+      "lizenzstatus": {"name": "License status"},
+      "changelog": {"name": "Changelog"},
+      "browser_cache_hinweis": {"name": "Browser cache hint"}
+    }
+  }
+}

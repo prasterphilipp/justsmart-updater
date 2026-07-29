@@ -1,12 +1,12 @@
-# JustSmart Cards Updater
+# JustSmart Updater
 
 <p align="center">
-  <img src="custom_components/justsmart_updater/brand/icon@2x.png" alt="JustSmart Cards Updater" width="144">
+  <img src="custom_components/justsmart_updater/brand/icon@2x.png" alt="JustSmart Updater" width="144">
 </p>
 
-Public HACS repository for the JustSmart Cards Updater Home Assistant integration.
+Public HACS repository for the JustSmart Updater Home Assistant integration.
 
-This repository contains only the updater integration. The premium JustSmart Cards bundle is not shipped in this repository. After setup, the integration downloads licensed releases from the JustSmart update server and installs the card bundle locally in Home Assistant.
+This repository contains only the updater integration. Premium JustSmart Cards and Building Manager source code are not shipped here. After setup, the integration downloads licensed, checksum-verified releases from the JustSmart update server.
 
 ## Install via HACS
 
@@ -19,9 +19,9 @@ This repository contains only the updater integration. The premium JustSmart Car
    ```
 
 4. Select category "Integration".
-5. Install "JustSmart Cards Updater".
+5. Install "JustSmart Updater".
 6. Restart Home Assistant.
-7. Go to Settings -> Devices and services -> Add integration -> JustSmart Cards Updater.
+7. Go to Settings -> Devices and services -> Add integration -> JustSmart Updater.
 8. Enter your license key.
 
 ## Versionierung
@@ -29,6 +29,19 @@ This repository contains only the updater integration. The premium JustSmart Car
 Der Updater und das Kartenpaket haben getrennte Versionsnummern. Die Updater-Version beschreibt die Home-Assistant-Integration; die in Home Assistant angezeigte verfügbare Version stammt aus dem Karten-Manifest des Update-Servers.
 
 ## What it installs
+
+The updater exposes separate Home Assistant update entities for:
+
+- JustSmart Cards
+- JustSmart Building Manager
+
+The Building Manager is installed into:
+
+```text
+/config/custom_components/justsmart_building_manager
+```
+
+Home Assistant must be restarted after installing or updating the Building Manager. Existing integration files are backed up before replacement.
 
 The updater writes the licensed card bundle to the Home Assistant `www` folder:
 

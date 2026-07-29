@@ -27,7 +27,7 @@ class JustSmartRollbackSelect(CoordinatorEntity[JustSmartUpdaterCoordinator], Se
         self._attr_unique_id = f"{entry.entry_id}_rollback_version"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "JustSmart Cards Updater",
+            "name": "JustSmart Updater",
             "manufacturer": "JustSmart",
         }
 

@@ -5,7 +5,7 @@ from typing import Any
 
 from aiohttp import ClientError, ClientResponseError, ClientSession
 
-from .const import CONF_LICENSE_KEY, CONF_UPDATE_URL
+from .const import CONF_LICENSE_KEY, CONF_UPDATE_URL, PRODUCT_CARDS
 
 
 class JustSmartUpdaterError(Exception):
@@ -95,8 +95,8 @@ class JustSmartUpdateClient:
     def headers(self) -> dict[str, str]:
         return {"X-JustSmart-License": self._license_key}
 
-    async def async_get_manifest(self) -> JustSmartManifest:
-        url = f"{self._base_url}/api/manifest"
+    async def async_get_manifest(self, product: str = PRODUCT_CARDS) -> JustSmartManifest:
+        url = f"{self._base_url}/api/manifest/{product}"
         try:
             async with self._session.get(url, headers=self.headers, timeout=30) as response:
                 if response.status in (401, 403):

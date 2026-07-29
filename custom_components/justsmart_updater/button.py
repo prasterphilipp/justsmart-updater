@@ -29,7 +29,7 @@ class _JustSmartButton(CoordinatorEntity[JustSmartUpdaterCoordinator], ButtonEnt
         self._attr_unique_id = f"{entry.entry_id}_{suffix}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "JustSmart Cards Updater",
+            "name": "JustSmart Updater",
             "manufacturer": "JustSmart",
         }
 

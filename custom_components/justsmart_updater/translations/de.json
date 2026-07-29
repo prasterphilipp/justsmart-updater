@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "JustSmart Cards Updater einrichten",
-        "description": "Gib deinen JustSmart Lizenzschlüssel ein. Der Updater lädt ausschließlich freigegebene Versionen von updates.justsmart.at.",
+        "title": "JustSmart Updater einrichten",
+        "description": "Gib deinen JustSmart Lizenzschlüssel ein. Der Updater lädt freigegebene JustSmart Cards und Building-Manager-Versionen von updates.justsmart.at.",
         "data": {
           "license_key": "Lizenzschlüssel",
           "update_url": "Adresse des Update-Servers",
@@ -17,7 +17,7 @@
       "unknown": "Unerwarteter Fehler. Siehe Home Assistant Logs."
     },
     "abort": {
-      "already_configured": "JustSmart Cards Updater ist bereits eingerichtet."
+      "already_configured": "JustSmart Updater ist bereits eingerichtet."
     }
   },
   "entity": {

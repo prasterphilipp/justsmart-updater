@@ -2,8 +2,8 @@
   "config": {
     "step": {
       "user": {
-        "title": "Set up JustSmart Cards Updater",
-        "description": "Enter your JustSmart license key. The updater downloads only approved JustSmart Cards versions from updates.justsmart.at.",
+        "title": "Set up JustSmart Updater",
+        "description": "Enter your JustSmart license key. The updater downloads approved JustSmart Cards and Building Manager releases from updates.justsmart.at.",
         "data": {
           "license_key": "License key",
           "update_url": "Update server URL",
@@ -17,7 +17,7 @@
       "unknown": "Unexpected error. Check Home Assistant logs."
     },
     "abort": {
-      "already_configured": "JustSmart Cards Updater is already configured."
+      "already_configured": "JustSmart Updater is already configured."
     }
   },
   "entity": {

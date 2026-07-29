@@ -23,7 +23,12 @@ from .coordinator import JustSmartUpdaterCoordinator
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator: JustSmartUpdaterCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([JustSmartCardsUpdateEntity(coordinator, entry)])
+    async_add_entities(
+        [
+            JustSmartCardsUpdateEntity(coordinator, entry),
+            JustSmartBuildingManagerUpdateEntity(coordinator, entry),
+        ]
+    )
 
 
 class JustSmartCardsUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator], UpdateEntity):
@@ -39,7 +44,7 @@ class JustSmartCardsUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator],
         self._attr_unique_id = f"{entry.entry_id}_justsmart_cards_update"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "JustSmart Cards Updater",
+            "name": "JustSmart Updater",
             "manufacturer": "JustSmart",
         }
 
@@ -98,3 +103,60 @@ class JustSmartCardsUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator],
 
     async def async_install(self, version: str | None = None, backup: bool = False, **kwargs) -> None:
         await self.coordinator.async_install_update()
+
+
+class JustSmartBuildingManagerUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator], UpdateEntity):
+    """Licensed update entity for JustSmart Building Manager."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Building Manager"
+    _attr_icon = "mdi:office-building-cog"
+    _attr_supported_features = UpdateEntityFeature.INSTALL
+
+    def __init__(self, coordinator: JustSmartUpdaterCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_justsmart_building_manager_update"
+        self._attr_device_info = {
+            "identifiers": {(DOMAIN, entry.entry_id)},
+            "name": "JustSmart Updater",
+            "manufacturer": "JustSmart",
+        }
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success and self.coordinator.building_manager_manifest is not None
+
+    @property
+    def installed_version(self) -> str:
+        return self.coordinator.building_manager_installed_version or "not_installed"
+
+    @property
+    def latest_version(self) -> str | None:
+        manifest = self.coordinator.building_manager_manifest
+        return manifest.latest_version if manifest else None
+
+    @property
+    def release_summary(self) -> str | None:
+        manifest = self.coordinator.building_manager_manifest
+        return "\n".join(f"- {item}" for item in manifest.changelog) if manifest else None
+
+    @property
+    def release_notes(self) -> str | None:
+        return self.release_summary
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | int | None]:
+        manifest = self.coordinator.building_manager_manifest
+        return {
+            ATTR_INSTALLED_SHA256: self.coordinator.building_manager_installed_sha256,
+            "target_path": self.coordinator.building_manager_target_path,
+            ATTR_AVAILABLE_SHA256: manifest.sha256 if manifest else None,
+            ATTR_DOWNLOAD_URL: manifest.download_url if manifest else None,
+            ATTR_RELEASED_AT: manifest.released_at if manifest else None,
+            "file_name": manifest.file_name if manifest else None,
+            "size": manifest.size if manifest else None,
+            "restart_required_after_install": True,
+        }
+
+    async def async_install(self, version: str | None = None, backup: bool = False, **kwargs) -> None:
+        await self.coordinator.async_install_building_manager()

@@ -1,4 +1,4 @@
-# JustSmart Cards Updater Home Assistant Integration
+# JustSmart Updater Home Assistant Integration
 
 Custom Integration für bezahlte/proprietäre JustSmart Home Assistant Cards.
 
@@ -23,7 +23,7 @@ Technisch schreibt die Integration intern relativ zu `hass.config.path()` nach `
 3. In Home Assistant öffnen:
 
 ```text
-Einstellungen -> Geräte & Dienste -> Integration hinzufügen -> JustSmart Cards Updater
+Einstellungen -> Geräte & Dienste -> Integration hinzufügen -> JustSmart Updater
 ```
 
 4. Lizenzschlüssel eingeben.

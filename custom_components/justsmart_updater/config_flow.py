@@ -16,7 +16,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class JustSmartUpdaterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Config flow for JustSmart Cards Updater."""
+    """Config flow for JustSmart Updater."""
 
     VERSION = 1
 
@@ -38,7 +38,7 @@ class JustSmartUpdaterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             else:
                 await self.async_set_unique_id(f"justsmart-cards-{manifest.channel}")
                 self._abort_if_unique_id_configured(updates=user_input)
-                title = f"JustSmart Cards ({manifest.channel})"
+                title = f"JustSmart ({manifest.channel})"
                 return self.async_create_entry(title=title, data=user_input)
 
         return self.async_show_form(

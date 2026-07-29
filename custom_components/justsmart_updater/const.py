@@ -7,6 +7,9 @@ CONF_CHANNEL = "channel"
 DEFAULT_UPDATE_URL = "https://updates.justsmart.at"
 DEFAULT_CHANNEL = "stable"
 
+PRODUCT_CARDS = "justsmart-cards"
+PRODUCT_BUILDING_MANAGER = "justsmart-building-manager"
+
 PLATFORMS = ["update", "button", "sensor", "select"]
 
 STORAGE_VERSION = 1
@@ -20,6 +23,9 @@ LOVELACE_RESOURCES_STORAGE_KEY = "lovelace_resources"
 TARGET_DIR = "www/justsmart"
 TARGET_FILE = "justsmart-cards.js"
 BACKUP_DIR = "www/justsmart/backups"
+BUILDING_MANAGER_DOMAIN = "justsmart_building_manager"
+BUILDING_MANAGER_TARGET_DIR = "custom_components/justsmart_building_manager"
+BUILDING_MANAGER_BACKUP_DIR = "justsmart/backups/building_manager"
 LOVELACE_RESOURCE_BASE_URL = "/local/justsmart/justsmart-cards.js"
 LOVELACE_RESOURCE_TYPE = "module"
 LOVELACE_RESOURCE_ID = "justsmart_cards_updater"

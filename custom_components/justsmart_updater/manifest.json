@@ -1,11 +1,11 @@
 {
   "domain": "justsmart_updater",
-  "name": "JustSmart Cards Updater",
+  "name": "JustSmart Updater",
   "codeowners": ["@prasterphilipp"],
   "config_flow": true,
   "documentation": "https://github.com/prasterphilipp/justsmart-updater",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/prasterphilipp/justsmart-updater/issues",
   "requirements": [],
-  "version": "1.0.1"
+  "version": "1.1.0"
 }
