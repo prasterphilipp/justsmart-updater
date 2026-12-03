@@ -34,14 +34,18 @@ The updater exposes separate Home Assistant update entities for:
 
 - JustSmart Cards
 - JustSmart Building Manager
+- SKB-MAX Energy Storage (Modbus TCP)
 
-The Building Manager is installed into:
+An update entity for an integration only appears when the product is part of the license; products added to a license later show up automatically at the next update check.
+
+Licensed integrations are installed into their own directory:
 
 ```text
 /config/custom_components/justsmart_building_manager
+/config/custom_components/skb_max
 ```
 
-Home Assistant must be restarted after installing or updating the Building Manager. Existing integration files are backed up before replacement.
+Home Assistant must be restarted after installing or updating an integration. Existing integration files are backed up before replacement to `/config/justsmart/backups/<product>/`.
 
 The updater writes the licensed card bundle to the Home Assistant `www` folder:
 

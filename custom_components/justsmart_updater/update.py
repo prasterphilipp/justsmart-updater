@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -17,16 +17,32 @@ from .const import (
     ATTR_RELEASED_AT,
     ATTR_RESOURCE_URL,
     DOMAIN,
+    INTEGRATION_PRODUCTS,
 )
 from .coordinator import JustSmartUpdaterCoordinator
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator: JustSmartUpdaterCoordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = [JustSmartCardsUpdateEntity(coordinator, entry)]
-    if coordinator.building_manager_manifest is not None:
-        entities.append(JustSmartBuildingManagerUpdateEntity(coordinator, entry))
-    async_add_entities(entities)
+    async_add_entities([JustSmartCardsUpdateEntity(coordinator, entry)])
+
+    added: set[str] = set()
+
+    @callback
+    def _add_licensed_integrations() -> None:
+        """Add an update entity for every licensed integration, also when it is licensed later."""
+        new = [
+            product
+            for product in INTEGRATION_PRODUCTS
+            if product not in added and coordinator.integration_manifest(product) is not None
+        ]
+        if not new:
+            return
+        added.update(new)
+        async_add_entities(JustSmartIntegrationUpdateEntity(coordinator, entry, product) for product in new)
+
+    _add_licensed_integrations()
+    entry.async_on_unload(coordinator.async_add_listener(_add_licensed_integrations))
 
 
 class JustSmartCardsUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator], UpdateEntity):
@@ -103,17 +119,19 @@ class JustSmartCardsUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator],
         await self.coordinator.async_install_update()
 
 
-class JustSmartBuildingManagerUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator], UpdateEntity):
-    """Licensed update entity for JustSmart Building Manager."""
+class JustSmartIntegrationUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator], UpdateEntity):
+    """Licensed update entity for an integration (Building Manager, SKB-MAX, ...)."""
 
     _attr_has_entity_name = True
-    _attr_name = "Building Manager"
-    _attr_icon = "mdi:office-building-cog"
     _attr_supported_features = UpdateEntityFeature.INSTALL
 
-    def __init__(self, coordinator: JustSmartUpdaterCoordinator, entry: ConfigEntry) -> None:
+    def __init__(self, coordinator: JustSmartUpdaterCoordinator, entry: ConfigEntry, product: str) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_justsmart_building_manager_update"
+        spec = INTEGRATION_PRODUCTS[product]
+        self._product = product
+        self._attr_name = spec.name
+        self._attr_icon = spec.icon
+        self._attr_unique_id = f"{entry.entry_id}_{spec.unique_suffix}"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, entry.entry_id)},
             "name": "JustSmart Updater",
@@ -121,21 +139,25 @@ class JustSmartBuildingManagerUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoo
         }
 
     @property
+    def _manifest(self):
+        return self.coordinator.integration_manifest(self._product)
+
+    @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success and self.coordinator.building_manager_manifest is not None
+        return self.coordinator.last_update_success and self._manifest is not None
 
     @property
     def installed_version(self) -> str:
-        return self.coordinator.building_manager_installed_version or "not_installed"
+        return self.coordinator.integration_installed_version(self._product) or "not_installed"
 
     @property
     def latest_version(self) -> str | None:
-        manifest = self.coordinator.building_manager_manifest
+        manifest = self._manifest
         return manifest.latest_version if manifest else None
 
     @property
     def release_summary(self) -> str | None:
-        manifest = self.coordinator.building_manager_manifest
+        manifest = self._manifest
         return "\n".join(f"- {item}" for item in manifest.changelog) if manifest else None
 
     @property
@@ -144,10 +166,10 @@ class JustSmartBuildingManagerUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoo
 
     @property
     def extra_state_attributes(self) -> dict[str, str | int | None]:
-        manifest = self.coordinator.building_manager_manifest
+        manifest = self._manifest
         return {
-            ATTR_INSTALLED_SHA256: self.coordinator.building_manager_installed_sha256,
-            "target_path": self.coordinator.building_manager_target_path,
+            ATTR_INSTALLED_SHA256: self.coordinator.integration_installed_sha256(self._product),
+            "target_path": self.coordinator.integration_target_path(self._product),
             ATTR_AVAILABLE_SHA256: manifest.sha256 if manifest else None,
             ATTR_DOWNLOAD_URL: manifest.download_url if manifest else None,
             ATTR_RELEASED_AT: manifest.released_at if manifest else None,
@@ -157,4 +179,8 @@ class JustSmartBuildingManagerUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoo
         }
 
     async def async_install(self, version: str | None = None, backup: bool = False, **kwargs) -> None:
-        await self.coordinator.async_install_building_manager()
+        await self.coordinator.async_install_integration(self._product)
+
+
+# Backwards compatible name
+JustSmartBuildingManagerUpdateEntity = JustSmartIntegrationUpdateEntity

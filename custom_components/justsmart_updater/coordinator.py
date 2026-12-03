@@ -34,10 +34,8 @@ from .const import (
     ATTR_INSTALLED_SHA256,
     ATTR_RESOURCE_URL,
     BACKUP_DIR,
-    BUILDING_MANAGER_BACKUP_DIR,
-    BUILDING_MANAGER_DOMAIN,
-    BUILDING_MANAGER_TARGET_DIR,
     DOMAIN,
+    INTEGRATION_PRODUCTS,
     LOVELACE_RESOURCE_BASE_URL,
     LOVELACE_RESOURCE_ID,
     LOVELACE_RESOURCE_TYPE,
@@ -65,26 +63,183 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
         self.resource_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, LOVELACE_RESOURCES_STORAGE_KEY)
         self.storage: dict[str, Any] = {}
         self.last_install_result: str | None = None
-        self.building_manager_manifest: JustSmartManifest | None = None
+        # product -> manifest, None if the product is not part of the license
+        self.integration_manifests: dict[str, JustSmartManifest | None] = {}
 
     async def async_load_storage(self) -> None:
         self.storage = await self.store.async_load() or {}
-        if not self.storage.get("building_manager_installed_version"):
-            version = await self.hass.async_add_executor_job(self._read_building_manager_version)
+        changed = False
+        for product, spec in INTEGRATION_PRODUCTS.items():
+            key = f"{spec.storage_prefix}_installed_version"
+            if self.storage.get(key):
+                continue
+            version = await self.hass.async_add_executor_job(self._read_integration_version, product)
             if version:
-                self.storage["building_manager_installed_version"] = version
-                await self.store.async_save(self.storage)
+                self.storage[key] = version
+                changed = True
+        if changed:
+            await self.store.async_save(self.storage)
 
-    def _read_building_manager_version(self) -> str | None:
-        manifest_path = Path(self.building_manager_target_path) / "manifest.json"
+    # ------------------------------------------------------------------
+    # Generic licensed integrations (Building Manager, SKB-MAX, ...)
+    # ------------------------------------------------------------------
+    def integration_manifest(self, product: str) -> JustSmartManifest | None:
+        return self.integration_manifests.get(product)
+
+    def integration_installed_version(self, product: str) -> str | None:
+        return self.storage.get(f"{INTEGRATION_PRODUCTS[product].storage_prefix}_installed_version")
+
+    def integration_installed_sha256(self, product: str) -> str | None:
+        return self.storage.get(f"{INTEGRATION_PRODUCTS[product].storage_prefix}_installed_sha256")
+
+    def integration_target_path(self, product: str) -> str:
+        return self.hass.config.path(INTEGRATION_PRODUCTS[product].target_dir)
+
+    def _read_integration_version(self, product: str) -> str | None:
+        spec = INTEGRATION_PRODUCTS[product]
+        manifest_path = Path(self.integration_target_path(product)) / "manifest.json"
         try:
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             return None
-        if data.get("domain") != BUILDING_MANAGER_DOMAIN:
+        if data.get("domain") != spec.domain:
             return None
         version = data.get("version")
         return str(version) if version else None
+
+    async def async_install_integration(self, product: str) -> None:
+        """Download, validate and atomically install a licensed integration."""
+        spec = INTEGRATION_PRODUCTS[product]
+        manifest = self.integration_manifests.get(product) or await self.client.async_get_manifest(product)
+        content = await self.client.async_download(manifest)
+        digest = hashlib.sha256(content).hexdigest()
+        if digest != manifest.sha256:
+            raise JustSmartUpdaterError(
+                f"SHA256 stimmt nicht: Download {digest}, Manifest {manifest.sha256}"
+            )
+        backup_path = await self.hass.async_add_executor_job(
+            self._write_integration_release, product, content, manifest, digest
+        )
+        prefix = spec.storage_prefix
+        self.storage.update(
+            {
+                f"{prefix}_installed_version": manifest.latest_version,
+                f"{prefix}_installed_sha256": digest,
+                f"{prefix}_installed_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
+                f"{prefix}_target_path": self.integration_target_path(product),
+                f"{prefix}_last_backup_path": str(backup_path) if backup_path else None,
+            }
+        )
+        await self.store.async_save(self.storage)
+        self.last_install_result = f"JustSmart {spec.name} {manifest.latest_version} installiert"
+        persistent_notification.async_create(
+            self.hass,
+            f"{self.last_install_result}. Bitte Home Assistant jetzt neu starten, damit die neue Integration geladen wird.",
+            title=f"JustSmart {spec.name} aktualisiert",
+            notification_id=f"{DOMAIN}_{prefix}_restart",
+        )
+        await self.async_request_refresh()
+
+    def _write_integration_release(
+        self, product: str, content: bytes, manifest: JustSmartManifest, digest: str
+    ) -> Path | None:
+        spec = INTEGRATION_PRODUCTS[product]
+        if hashlib.sha256(content).hexdigest() != digest:
+            raise JustSmartUpdaterError("SHA256 stimmt vor der Installation nicht")
+        target = Path(self.integration_target_path(product))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=f".justsmart-{spec.storage_prefix}-", dir=target.parent))
+        backup_path: Path | None = None
+        try:
+            self._extract_integration_zip(product, content, staging, manifest.latest_version)
+            if target.exists():
+                backup_root = Path(self.hass.config.path(spec.backup_dir))
+                backup_root.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+                previous = self.integration_installed_version(product) or "unknown"
+                backup_path = backup_root / f"{product}-{previous}-{stamp}"
+                target.replace(backup_path)
+            try:
+                staging.replace(target)
+            except Exception:
+                if backup_path and backup_path.exists() and not target.exists():
+                    backup_path.replace(target)
+                raise
+            return backup_path
+        except JustSmartUpdaterError:
+            raise
+        except Exception as err:
+            raise JustSmartUpdaterError(f"{spec.name} konnte nicht installiert werden: {err}") from err
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
+
+    def _extract_integration_zip(self, product: str, content: bytes, destination: Path, version: str) -> None:
+        spec = INTEGRATION_PRODUCTS[product]
+        label = f"{spec.name}-Paket"
+        try:
+            archive = zipfile.ZipFile(io.BytesIO(content))
+        except (zipfile.BadZipFile, OSError) as err:
+            raise JustSmartUpdaterError(f"Ungültiges {label}") from err
+        with archive:
+            files = [item for item in archive.infolist() if not item.is_dir()]
+            if not files or len(files) > 100 or sum(item.file_size for item in files) > 10 * 1024 * 1024:
+                raise JustSmartUpdaterError(f"{label} hat eine ungültige Größe")
+            seen: set[str] = set()
+            for item in files:
+                path = PurePosixPath(item.filename)
+                mode = item.external_attr >> 16
+                normalized = path.as_posix()
+                file_type = stat.S_IFMT(mode)
+                if (
+                    "\\" in item.filename
+                    or path.is_absolute()
+                    or ".." in path.parts
+                    or normalized in seen
+                    or stat.S_ISLNK(mode)
+                    or file_type not in {0, stat.S_IFREG}
+                ):
+                    raise JustSmartUpdaterError(f"Unsicherer Dateipfad im {label}")
+                seen.add(normalized)
+                if not path.parts or path.parts[0] in {"custom_components", spec.domain}:
+                    raise JustSmartUpdaterError(f"Ungültige Verzeichnisstruktur im {label}")
+                output = destination.joinpath(*path.parts)
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(archive.read(item))
+        manifest_path = destination / "manifest.json"
+        try:
+            package_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as err:
+            raise JustSmartUpdaterError(f"Manifest im {label} fehlt oder ist ungültig") from err
+        if (
+            package_manifest.get("domain") != spec.domain
+            or str(package_manifest.get("version")) != str(version)
+        ):
+            raise JustSmartUpdaterError(f"{label} passt nicht zum Update-Manifest")
+        for required in spec.required_files:
+            if not (destination / required).is_file():
+                raise JustSmartUpdaterError(f"{label} unvollständig: {required}")
+        for source in destination.rglob("*.py"):
+            try:
+                compile(source.read_text(encoding="utf-8"), str(source), "exec")
+            except (OSError, UnicodeError, SyntaxError) as err:
+                raise JustSmartUpdaterError(
+                    f"Python-Datei im {label} ist ungültig: {source.name}"
+                ) from err
+
+    # ------------------------------------------------------------------
+    # Backwards compatible Building Manager API (entities, tests, scripts)
+    # ------------------------------------------------------------------
+    @property
+    def building_manager_manifest(self) -> JustSmartManifest | None:
+        return self.integration_manifests.get(PRODUCT_BUILDING_MANAGER)
+
+    @building_manager_manifest.setter
+    def building_manager_manifest(self, manifest: JustSmartManifest | None) -> None:
+        self.integration_manifests[PRODUCT_BUILDING_MANAGER] = manifest
+
+    def _read_building_manager_version(self) -> str | None:
+        return self._read_integration_version(PRODUCT_BUILDING_MANAGER)
 
     @property
     def installed_version(self) -> str | None:
@@ -96,15 +251,15 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
 
     @property
     def building_manager_installed_version(self) -> str | None:
-        return self.storage.get("building_manager_installed_version")
+        return self.integration_installed_version(PRODUCT_BUILDING_MANAGER)
 
     @property
     def building_manager_installed_sha256(self) -> str | None:
-        return self.storage.get("building_manager_installed_sha256")
+        return self.integration_installed_sha256(PRODUCT_BUILDING_MANAGER)
 
     @property
     def building_manager_target_path(self) -> str:
-        return self.hass.config.path(BUILDING_MANAGER_TARGET_DIR)
+        return self.integration_target_path(PRODUCT_BUILDING_MANAGER)
 
     @property
     def resource_url(self) -> str:
@@ -144,10 +299,11 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
     async def _async_update_data(self) -> JustSmartManifest:
         try:
             cards = await self.client.async_get_manifest(PRODUCT_CARDS)
-            try:
-                self.building_manager_manifest = await self.client.async_get_manifest(PRODUCT_BUILDING_MANAGER)
-            except JustSmartProductNotLicensedError:
-                self.building_manager_manifest = None
+            for product in INTEGRATION_PRODUCTS:
+                try:
+                    self.integration_manifests[product] = await self.client.async_get_manifest(product)
+                except JustSmartProductNotLicensedError:
+                    self.integration_manifests[product] = None
             return cards
         except JustSmartAuthError as err:
             raise UpdateFailed(f"Lizenz ungültig: {err}") from err
@@ -186,118 +342,15 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
 
     async def async_install_building_manager(self) -> None:
         """Download, validate and atomically install the Building Manager integration."""
-        manifest = self.building_manager_manifest or await self.client.async_get_manifest(PRODUCT_BUILDING_MANAGER)
-        content = await self.client.async_download(manifest)
-        digest = hashlib.sha256(content).hexdigest()
-        if digest != manifest.sha256:
-            raise JustSmartUpdaterError(
-                f"SHA256 stimmt nicht: Download {digest}, Manifest {manifest.sha256}"
-            )
-        backup_path = await self.hass.async_add_executor_job(
-            self._write_building_manager_release, content, manifest, digest
-        )
-        self.storage.update(
-            {
-                "building_manager_installed_version": manifest.latest_version,
-                "building_manager_installed_sha256": digest,
-                "building_manager_installed_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
-                "building_manager_target_path": self.building_manager_target_path,
-                "building_manager_last_backup_path": str(backup_path) if backup_path else None,
-            }
-        )
-        await self.store.async_save(self.storage)
-        self.last_install_result = f"JustSmart Building Manager {manifest.latest_version} installiert"
-        persistent_notification.async_create(
-            self.hass,
-            f"{self.last_install_result}. Bitte Home Assistant jetzt neu starten, damit die neue Integration geladen wird.",
-            title="JustSmart Building Manager aktualisiert",
-            notification_id=f"{DOMAIN}_building_manager_restart",
-        )
-        await self.async_request_refresh()
+        await self.async_install_integration(PRODUCT_BUILDING_MANAGER)
 
     def _write_building_manager_release(
         self, content: bytes, manifest: JustSmartManifest, digest: str
     ) -> Path | None:
-        if hashlib.sha256(content).hexdigest() != digest:
-            raise JustSmartUpdaterError("SHA256 stimmt vor der Installation nicht")
-        target = Path(self.building_manager_target_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=".justsmart-building-manager-", dir=target.parent))
-        backup_path: Path | None = None
-        try:
-            self._extract_building_manager_zip(content, staging, manifest.latest_version)
-            if target.exists():
-                backup_root = Path(self.hass.config.path(BUILDING_MANAGER_BACKUP_DIR))
-                backup_root.mkdir(parents=True, exist_ok=True)
-                stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-                previous = self.building_manager_installed_version or "unknown"
-                backup_path = backup_root / f"justsmart-building-manager-{previous}-{stamp}"
-                target.replace(backup_path)
-            try:
-                staging.replace(target)
-            except Exception:
-                if backup_path and backup_path.exists() and not target.exists():
-                    backup_path.replace(target)
-                raise
-            return backup_path
-        except JustSmartUpdaterError:
-            raise
-        except Exception as err:
-            raise JustSmartUpdaterError(f"Building Manager konnte nicht installiert werden: {err}") from err
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
+        return self._write_integration_release(PRODUCT_BUILDING_MANAGER, content, manifest, digest)
 
     def _extract_building_manager_zip(self, content: bytes, destination: Path, version: str) -> None:
-        try:
-            archive = zipfile.ZipFile(io.BytesIO(content))
-        except (zipfile.BadZipFile, OSError) as err:
-            raise JustSmartUpdaterError("Ungültiges Building-Manager-Paket") from err
-        with archive:
-            files = [item for item in archive.infolist() if not item.is_dir()]
-            if not files or len(files) > 100 or sum(item.file_size for item in files) > 10 * 1024 * 1024:
-                raise JustSmartUpdaterError("Building-Manager-Paket hat eine ungültige Größe")
-            seen: set[str] = set()
-            for item in files:
-                path = PurePosixPath(item.filename)
-                mode = item.external_attr >> 16
-                normalized = path.as_posix()
-                file_type = stat.S_IFMT(mode)
-                if (
-                    "\\" in item.filename
-                    or path.is_absolute()
-                    or ".." in path.parts
-                    or normalized in seen
-                    or stat.S_ISLNK(mode)
-                    or file_type not in {0, stat.S_IFREG}
-                ):
-                    raise JustSmartUpdaterError("Unsicherer Dateipfad im Building-Manager-Paket")
-                seen.add(normalized)
-                if not path.parts or path.parts[0] in {"custom_components", BUILDING_MANAGER_DOMAIN}:
-                    raise JustSmartUpdaterError("Ungültige Verzeichnisstruktur im Building-Manager-Paket")
-                output = destination.joinpath(*path.parts)
-                output.parent.mkdir(parents=True, exist_ok=True)
-                output.write_bytes(archive.read(item))
-        manifest_path = destination / "manifest.json"
-        try:
-            package_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except Exception as err:
-            raise JustSmartUpdaterError("Manifest im Building-Manager-Paket fehlt oder ist ungültig") from err
-        if (
-            package_manifest.get("domain") != BUILDING_MANAGER_DOMAIN
-            or str(package_manifest.get("version")) != str(version)
-        ):
-            raise JustSmartUpdaterError("Building-Manager-Paket passt nicht zum Update-Manifest")
-        for required in ("__init__.py", "config_flow.py", "coordinator.py", "demand.py"):
-            if not (destination / required).is_file():
-                raise JustSmartUpdaterError(f"Building-Manager-Paket unvollständig: {required}")
-        for source in destination.rglob("*.py"):
-            try:
-                compile(source.read_text(encoding="utf-8"), str(source), "exec")
-            except (OSError, UnicodeError, SyntaxError) as err:
-                raise JustSmartUpdaterError(
-                    f"Python-Datei im Building-Manager-Paket ist ungültig: {source.name}"
-                ) from err
+        self._extract_integration_zip(PRODUCT_BUILDING_MANAGER, content, destination, version)
 
     def _write_release(self, content: bytes, manifest: JustSmartManifest, digest: str) -> Path | None:
         target = Path(self.target_path)

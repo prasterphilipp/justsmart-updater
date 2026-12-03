@@ -284,3 +284,109 @@ def test_rejects_insecure_non_loopback_update_server():
         assert "HTTPS" in str(err)
     else:
         raise AssertionError("insecure update server accepted")
+
+
+def _skb_zip(version="1.1.0", extra=None, drop=()):
+    payload = {
+        "manifest.json": json.dumps({"domain": "skb_max", "version": version}),
+        "__init__.py": "",
+        "config_flow.py": "",
+        "coordinator.py": "",
+        "hub.py": "",
+        "registers.py": "",
+        "translations/de.json": "{}",
+    }
+    payload.update(extra or {})
+    for name in drop:
+        payload.pop(name)
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for name, content in payload.items():
+            archive.writestr(name, content)
+    return output.getvalue()
+
+
+def _skb_manifest(content, version="1.1.0"):
+    return JustSmartManifest(
+        product="skb-max",
+        channel="stable",
+        latest_version=version,
+        file_name=f"skb-max-v{version}.zip",
+        download_url="https://updates.example/api/download/skb-max/skb-max.zip",
+        sha256=hashlib.sha256(content).hexdigest(),
+        size=len(content),
+        released_at=None,
+        min_ha_version=None,
+        changelog=[],
+        license=JustSmartLicenseInfo(None, "active", None, None, {}),
+        raw={},
+    )
+
+
+def _coord_with_config(tmp_path, storage=None):
+    coord = JustSmartUpdaterCoordinator.__new__(JustSmartUpdaterCoordinator)
+    config = types.SimpleNamespace(path=lambda *parts: str(tmp_path.joinpath(*parts)))
+    coord.hass = types.SimpleNamespace(config=config)
+    coord.storage = storage if storage is not None else {}
+    coord.integration_manifests = {}
+    return coord
+
+
+def test_installs_skb_max_into_its_own_directory(tmp_path):
+    coord = _coord_with_config(tmp_path, {"building_manager_installed_version": "0.5.1"})
+    content = _skb_zip()
+    manifest = _skb_manifest(content)
+
+    backup = coord._write_integration_release("skb-max", content, manifest, manifest.sha256)
+
+    target = tmp_path / "custom_components/skb_max"
+    assert backup is None
+    assert json.loads((target / "manifest.json").read_text())["domain"] == "skb_max"
+    assert (target / "translations/de.json").is_file()
+    assert not (tmp_path / "custom_components/justsmart_building_manager").exists()
+    assert coord.integration_target_path("skb-max") == str(target)
+    assert coord._read_integration_version("skb-max") == "1.1.0"
+    # the Building Manager keys are untouched
+    assert coord.building_manager_installed_version == "0.5.1"
+    assert coord.integration_installed_version("skb-max") is None
+
+
+def test_skb_max_update_keeps_backup(tmp_path):
+    coord = _coord_with_config(tmp_path, {"skb_max_installed_version": "1.0.0"})
+    target = tmp_path / "custom_components/skb_max"
+    target.mkdir(parents=True)
+    (target / "old.py").write_text("old")
+    content = _skb_zip()
+    manifest = _skb_manifest(content)
+
+    backup = coord._write_integration_release("skb-max", content, manifest, manifest.sha256)
+
+    assert backup is not None and backup.parent == tmp_path / "justsmart/backups/skb_max"
+    assert backup.name.startswith("skb-max-1.0.0-")
+    assert (backup / "old.py").read_text() == "old" and not (target / "old.py").exists()
+
+
+def test_rejects_wrong_domain_and_incomplete_skb_package(tmp_path):
+    coord = _coord_with_config(tmp_path)
+    cases = (
+        (_skb_zip(extra={"manifest.json": json.dumps({"domain": "justsmart_building_manager", "version": "1.1.0"})}), "passt nicht"),
+        (_skb_zip(drop=("hub.py",)), "unvollständig: hub.py"),
+        (_building_manager_zip(version="1.1.0"), "passt nicht"),
+    )
+    for index, (content, message) in enumerate(cases):
+        destination = tmp_path / f"staging{index}"
+        destination.mkdir()
+        try:
+            coord._extract_integration_zip("skb-max", content, destination, "1.1.0")
+        except JustSmartUpdaterError as err:
+            assert message in str(err), err
+        else:
+            raise AssertionError(f"case {index} accepted")
+
+
+def test_building_manager_compat_properties_use_generic_storage(tmp_path):
+    coord = _coord_with_config(tmp_path, {"building_manager_installed_version": "0.5.1", "building_manager_installed_sha256": "abc"})
+    coord.building_manager_manifest = "manifest"
+    assert coord.integration_manifest("justsmart-building-manager") == "manifest"
+    assert coord.building_manager_installed_sha256 == "abc"
+    assert coord.building_manager_target_path.endswith("custom_components/justsmart_building_manager")
