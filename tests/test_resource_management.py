@@ -390,3 +390,61 @@ def test_building_manager_compat_properties_use_generic_storage(tmp_path):
     assert coord.integration_manifest("justsmart-building-manager") == "manifest"
     assert coord.building_manager_installed_sha256 == "abc"
     assert coord.building_manager_target_path.endswith("custom_components/justsmart_building_manager")
+
+
+def test_innovolt_resource_matcher_never_touches_justsmart_resource():
+    from custom_components.justsmart_updater.const import CARD_PRODUCTS
+
+    collection = FakeResourceCollection(
+        [
+            {"id": "js", "url": "/local/justsmart/justsmart-cards.js?v=3.0.9", "type": "module"},
+            {"id": "iv-old", "url": "/local/innovolt/innovolt-cards.js?v=0.9.0", "type": "module"},
+            {"id": "iv-dup", "url": "/local/innovolt/innovolt-cards.js?v=0.8.0", "type": "module"},
+        ]
+    )
+    coord = _coordinator_with_collection(collection)
+    matcher = coord._card_product_matcher(CARD_PRODUCTS["innovolt-cards"])
+    url = coord._product_resource_url("/local/innovolt/innovolt-cards.js", "1.0.0")
+
+    ok = asyncio.run(coord._async_update_lovelace_resource_collection(url, matcher))
+
+    assert ok is True and url == "/local/innovolt/innovolt-cards.js?v=1.0.0"
+    assert collection.updated == [("iv-old", {"url": url, "res_type": "module"})]
+    assert collection.deleted == ["iv-dup"]
+    assert collection.items[0]["url"] == "/local/justsmart/justsmart-cards.js?v=3.0.9"
+    # and the JustSmart matcher must not claim Innovolt resources
+    assert not coord._is_justsmart_lovelace_resource({"id": "x", "url": url})
+
+
+def test_innovolt_resource_created_when_missing():
+    from custom_components.justsmart_updater.const import CARD_PRODUCTS
+
+    collection = FakeResourceCollection([{"id": "js", "url": "/local/justsmart/justsmart-cards.js?v=3.0.9", "type": "module"}])
+    coord = _coordinator_with_collection(collection)
+    matcher = coord._card_product_matcher(CARD_PRODUCTS["innovolt-cards"])
+
+    assert asyncio.run(coord._async_update_lovelace_resource_collection("/local/innovolt/innovolt-cards.js?v=1.0.0", matcher))
+    assert collection.created == [{"url": "/local/innovolt/innovolt-cards.js?v=1.0.0", "res_type": "module"}]
+    assert collection.updated == [] and collection.deleted == []
+
+
+def test_innovolt_bundle_written_atomically_with_rotating_backups(tmp_path):
+    coord = _coord_with_config(tmp_path, {"innovolt_cards_installed_version": "1.0.0"})
+    target = tmp_path / "www/innovolt/innovolt-cards.js"
+    target.parent.mkdir(parents=True)
+    target.write_text("old")
+    content = b"console.log('innovolt');"
+    digest = hashlib.sha256(content).hexdigest()
+
+    backup = coord._write_card_product_release("innovolt-cards", content, digest)
+
+    assert target.read_bytes() == content
+    assert backup is not None and backup.parent == tmp_path / "www/innovolt/backups"
+    assert backup.name.startswith("innovolt-cards-1.0.0-") and backup.read_text() == "old"
+    try:
+        coord._write_card_product_release("innovolt-cards", content, "0" * 64)
+    except JustSmartUpdaterError:
+        pass
+    else:
+        raise AssertionError("wrong digest accepted")
+    assert target.read_bytes() == content and not target.with_suffix(".js.tmp").exists()

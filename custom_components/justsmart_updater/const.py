@@ -14,6 +14,7 @@ DEFAULT_CHANNEL = "stable"
 PRODUCT_CARDS = "justsmart-cards"
 PRODUCT_BUILDING_MANAGER = "justsmart-building-manager"
 PRODUCT_SKB_MAX = "skb-max"
+PRODUCT_INNOVOLT_CARDS = "innovolt-cards"
 
 PLATFORMS = ["update", "button", "sensor", "select"]
 
@@ -65,6 +66,44 @@ class IntegrationProduct:
     @property
     def backup_dir(self) -> str:
         return f"justsmart/backups/{self.storage_prefix}"
+
+
+@dataclass(frozen=True, slots=True)
+class CardProduct:
+    """A licensed Lovelace card bundle installed into www/<dir> with its own resource."""
+
+    product: str  # product id on the update server
+    name: str  # entity name / notification text
+    storage_prefix: str  # prefix of the keys in the updater storage
+    unique_suffix: str  # unique_id suffix of the update entity
+    icon: str
+    target_dir: str  # relative to the HA config dir, e.g. www/innovolt
+    target_file: str
+    resource_base_url: str  # /local/... URL without cache buster
+    resource_id: str  # stable Lovelace resource id
+    url_marker: str  # substring identifying this product's resource URLs
+
+    @property
+    def backup_dir(self) -> str:
+        return f"{self.target_dir}/backups"
+
+
+CARD_PRODUCTS: dict[str, CardProduct] = {
+    PRODUCT_INNOVOLT_CARDS: CardProduct(
+        product=PRODUCT_INNOVOLT_CARDS,
+        name="Innovolt Cards",
+        storage_prefix="innovolt_cards",
+        unique_suffix="innovolt_cards_update",
+        icon="mdi:palette-swatch-variant",
+        target_dir="www/innovolt",
+        target_file="innovolt-cards.js",
+        resource_base_url="/local/innovolt/innovolt-cards.js",
+        resource_id="innovolt_cards_updater",
+        url_marker="/innovolt/innovolt-cards",
+    ),
+}
+
+CARD_BACKUPS_TO_KEEP = 5
 
 
 INTEGRATION_PRODUCTS: dict[str, IntegrationProduct] = {

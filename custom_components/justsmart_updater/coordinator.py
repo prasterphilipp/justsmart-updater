@@ -34,6 +34,8 @@ from .const import (
     ATTR_INSTALLED_SHA256,
     ATTR_RESOURCE_URL,
     BACKUP_DIR,
+    CARD_BACKUPS_TO_KEEP,
+    CARD_PRODUCTS,
     DOMAIN,
     INTEGRATION_PRODUCTS,
     LOVELACE_RESOURCE_BASE_URL,
@@ -65,6 +67,7 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
         self.last_install_result: str | None = None
         # product -> manifest, None if the product is not part of the license
         self.integration_manifests: dict[str, JustSmartManifest | None] = {}
+        self.card_manifests: dict[str, JustSmartManifest | None] = {}
 
     async def async_load_storage(self) -> None:
         self.storage = await self.store.async_load() or {}
@@ -228,6 +231,102 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
                 ) from err
 
     # ------------------------------------------------------------------
+    # Additional licensed card bundles (Innovolt Cards, ...)
+    # ------------------------------------------------------------------
+    def card_manifest(self, product: str) -> JustSmartManifest | None:
+        return self.card_manifests.get(product)
+
+    def card_installed_version(self, product: str) -> str | None:
+        return self.storage.get(f"{CARD_PRODUCTS[product].storage_prefix}_installed_version")
+
+    def card_installed_sha256(self, product: str) -> str | None:
+        return self.storage.get(f"{CARD_PRODUCTS[product].storage_prefix}_installed_sha256")
+
+    def card_resource_url(self, product: str) -> str | None:
+        return self.storage.get(f"{CARD_PRODUCTS[product].storage_prefix}_resource_url")
+
+    def card_target_path(self, product: str) -> str:
+        spec = CARD_PRODUCTS[product]
+        return self.hass.config.path(spec.target_dir, spec.target_file)
+
+    async def async_install_card_product(self, product: str) -> None:
+        """Download, verify, back up and install an additional card bundle + its Lovelace resource."""
+        spec = CARD_PRODUCTS[product]
+        manifest = self.card_manifests.get(product) or await self.client.async_get_manifest(product)
+        content = await self.client.async_download(manifest)
+        digest = hashlib.sha256(content).hexdigest()
+        if digest != manifest.sha256:
+            raise JustSmartUpdaterError(f"SHA256 stimmt nicht: Download {digest}, Manifest {manifest.sha256}")
+        backup_path = await self.hass.async_add_executor_job(
+            self._write_card_product_release, product, content, digest
+        )
+        url = self._product_resource_url(spec.resource_base_url, manifest.latest_version)
+        matcher = self._card_product_matcher(spec)
+        await self._async_update_lovelace_resource_collection(url, matcher)
+        await self._async_update_lovelace_resource_storage(url, matcher, spec.resource_id)
+        await self._async_reload_lovelace_resources()
+        prefix = spec.storage_prefix
+        self.storage.update(
+            {
+                f"{prefix}_installed_version": manifest.latest_version,
+                f"{prefix}_installed_sha256": digest,
+                f"{prefix}_installed_at": datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
+                f"{prefix}_target_path": self.card_target_path(product),
+                f"{prefix}_last_backup_path": str(backup_path) if backup_path else None,
+                f"{prefix}_resource_url": url,
+            }
+        )
+        await self.store.async_save(self.storage)
+        self.last_install_result = f"{spec.name} {manifest.latest_version} installiert"
+        persistent_notification.async_create(
+            self.hass,
+            f"{self.last_install_result}\n\nResource: {url}\n\n"
+            "Hinweis: Falls noch eine ältere Version angezeigt wird, Dashboard neu öffnen oder Browser/App neu laden.",
+            title=f"{spec.name} aktualisiert",
+            notification_id=f"{DOMAIN}_{prefix}_cache_hint",
+        )
+        await self.async_request_refresh()
+
+    def _write_card_product_release(self, product: str, content: bytes, digest: str) -> Path | None:
+        spec = CARD_PRODUCTS[product]
+        target = Path(self.card_target_path(product))
+        backup_dir = Path(self.hass.config.path(spec.backup_dir))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        backup_path: Path | None = None
+        if target.exists():
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+            previous = self.card_installed_version(product) or "unknown"
+            stem = spec.target_file.rsplit(".", 1)[0]
+            backup_path = backup_dir / f"{stem}-{previous}-{stamp}.js"
+            shutil.copy2(target, backup_path)
+            old = sorted(backup_dir.glob(f"{stem}-*.js"), key=lambda item: item.stat().st_mtime, reverse=True)
+            for stale in old[CARD_BACKUPS_TO_KEEP:]:
+                stale.unlink(missing_ok=True)
+        tmp_path = target.with_suffix(".js.tmp")
+        tmp_path.write_bytes(content)
+        if hashlib.sha256(tmp_path.read_bytes()).hexdigest() != digest:
+            tmp_path.unlink(missing_ok=True)
+            raise JustSmartUpdaterError("SHA256 stimmt nach dem Schreiben nicht")
+        tmp_path.replace(target)
+        return backup_path
+
+    @staticmethod
+    def _card_product_matcher(spec):
+        def _match(item: dict[str, Any]) -> bool:
+            if item.get("id") == spec.resource_id:
+                return True
+            path = urlsplit(str(item.get("url") or "")).path
+            return bool(path) and spec.url_marker in path
+
+        return _match
+
+    @staticmethod
+    def _product_resource_url(base_url: str, version: str | None) -> str:
+        cache_key = version or datetime.utcnow().strftime("%Y%m%d%H%M%S")
+        return f"{base_url}?v={quote(str(cache_key), safe='.-_')}"
+
+    # ------------------------------------------------------------------
     # Backwards compatible Building Manager API (entities, tests, scripts)
     # ------------------------------------------------------------------
     @property
@@ -299,6 +398,11 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
     async def _async_update_data(self) -> JustSmartManifest:
         try:
             cards = await self.client.async_get_manifest(PRODUCT_CARDS)
+            for product in CARD_PRODUCTS:
+                try:
+                    self.card_manifests[product] = await self.client.async_get_manifest(product)
+                except JustSmartProductNotLicensedError:
+                    self.card_manifests[product] = None
             for product in INTEGRATION_PRODUCTS:
                 try:
                     self.integration_manifests[product] = await self.client.async_get_manifest(product)
@@ -436,24 +540,27 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
         await self._async_reload_lovelace_resources()
         return url
 
-    async def _async_update_lovelace_resource_storage(self, url: str) -> None:
+    async def _async_update_lovelace_resource_storage(
+        self, url: str, matcher=None, resource_id: str = LOVELACE_RESOURCE_ID
+    ) -> None:
         """Update the Lovelace resource storage as a fallback for HA versions without a live collection."""
         resources = await self.resource_store.async_load() or {}
         items = resources.get("items")
         if not isinstance(items, list):
             items = []
 
-        new_item = {"id": LOVELACE_RESOURCE_ID, "type": LOVELACE_RESOURCE_TYPE, "url": url}
+        matcher = matcher or self._is_justsmart_lovelace_resource
+        new_item = {"id": resource_id, "type": LOVELACE_RESOURCE_TYPE, "url": url}
         updated_items: list[dict[str, Any]] = []
         matched = False
         for item in items:
             if not isinstance(item, dict):
                 updated_items.append(item)
                 continue
-            if self._is_justsmart_lovelace_resource(item):
+            if matcher(item):
                 if not matched:
                     updated = dict(item)
-                    updated["id"] = item.get("id") or LOVELACE_RESOURCE_ID
+                    updated["id"] = item.get("id") or resource_id
                     updated["type"] = LOVELACE_RESOURCE_TYPE
                     updated["url"] = url
                     updated_items.append(updated)
@@ -467,8 +574,9 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
         resources["items"] = updated_items
         await self.resource_store.async_save(resources)
 
-    async def _async_update_lovelace_resource_collection(self, url: str) -> bool:
+    async def _async_update_lovelace_resource_collection(self, url: str, matcher=None) -> bool:
         """Update HA's in-memory Lovelace resource collection when available."""
+        matcher = matcher or self._is_justsmart_lovelace_resource
         collection = self._find_lovelace_resource_collection()
         if collection is None:
             return False
@@ -479,7 +587,7 @@ class JustSmartUpdaterCoordinator(DataUpdateCoordinator[JustSmartManifest]):
             _LOGGER.debug("Could not read Lovelace resource collection: %s", err)
             return False
 
-        matched_items = [item for item in items if self._is_justsmart_lovelace_resource(item)]
+        matched_items = [item for item in items if matcher(item)]
 
         if matched_items:
             primary = matched_items[0]

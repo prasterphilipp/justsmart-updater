@@ -35,6 +35,9 @@ The updater exposes separate Home Assistant update entities for:
 - JustSmart Cards
 - JustSmart Building Manager
 - SKB-MAX Energy Storage (Modbus TCP)
+- Innovolt Cards (illustrated card design, separate bundle)
+
+Additional card bundles such as Innovolt Cards are written to their own folder (`/config/www/innovolt/innovolt-cards.js`, backups in `/config/www/innovolt/backups/`, last 5 kept) and get their own Lovelace resource `/local/innovolt/innovolt-cards.js?v=<version>`. No restart is required; reload the dashboard.
 
 An update entity for an integration only appears when the product is part of the license; products added to a license later show up automatically at the next update check.
 

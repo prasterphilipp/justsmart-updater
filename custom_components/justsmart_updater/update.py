@@ -16,6 +16,7 @@ from .const import (
     ATTR_LICENSE_STATUS,
     ATTR_RELEASED_AT,
     ATTR_RESOURCE_URL,
+    CARD_PRODUCTS,
     DOMAIN,
     INTEGRATION_PRODUCTS,
 )
@@ -43,6 +44,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
     _add_licensed_integrations()
     entry.async_on_unload(coordinator.async_add_listener(_add_licensed_integrations))
+
+    added_cards: set[str] = set()
+
+    @callback
+    def _add_licensed_card_products() -> None:
+        """Add an update entity for every licensed additional card bundle."""
+        new = [
+            product
+            for product in CARD_PRODUCTS
+            if product not in added_cards and coordinator.card_manifest(product) is not None
+        ]
+        if not new:
+            return
+        added_cards.update(new)
+        async_add_entities(JustSmartCardProductUpdateEntity(coordinator, entry, product) for product in new)
+
+    _add_licensed_card_products()
+    entry.async_on_unload(coordinator.async_add_listener(_add_licensed_card_products))
 
 
 class JustSmartCardsUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator], UpdateEntity):
@@ -180,6 +199,69 @@ class JustSmartIntegrationUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordin
 
     async def async_install(self, version: str | None = None, backup: bool = False, **kwargs) -> None:
         await self.coordinator.async_install_integration(self._product)
+
+
+class JustSmartCardProductUpdateEntity(CoordinatorEntity[JustSmartUpdaterCoordinator], UpdateEntity):
+    """Licensed update entity for an additional card bundle (Innovolt Cards, ...)."""
+
+    _attr_has_entity_name = True
+    _attr_supported_features = UpdateEntityFeature.INSTALL
+
+    def __init__(self, coordinator: JustSmartUpdaterCoordinator, entry: ConfigEntry, product: str) -> None:
+        super().__init__(coordinator)
+        spec = CARD_PRODUCTS[product]
+        self._product = product
+        self._attr_name = spec.name
+        self._attr_icon = spec.icon
+        self._attr_unique_id = f"{entry.entry_id}_{spec.unique_suffix}"
+        self._attr_device_info = {
+            "identifiers": {(DOMAIN, entry.entry_id)},
+            "name": "JustSmart Updater",
+            "manufacturer": "JustSmart",
+        }
+
+    @property
+    def _manifest(self):
+        return self.coordinator.card_manifest(self._product)
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success and self._manifest is not None
+
+    @property
+    def installed_version(self) -> str:
+        return self.coordinator.card_installed_version(self._product) or "not_installed"
+
+    @property
+    def latest_version(self) -> str | None:
+        manifest = self._manifest
+        return manifest.latest_version if manifest else None
+
+    @property
+    def release_summary(self) -> str | None:
+        manifest = self._manifest
+        return "\n".join(f"- {item}" for item in manifest.changelog) if manifest else None
+
+    @property
+    def release_notes(self) -> str | None:
+        return self.release_summary
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str | int | None]:
+        manifest = self._manifest
+        return {
+            ATTR_INSTALLED_SHA256: self.coordinator.card_installed_sha256(self._product),
+            "target_path": self.coordinator.card_target_path(self._product),
+            ATTR_RESOURCE_URL: self.coordinator.card_resource_url(self._product),
+            ATTR_AVAILABLE_SHA256: manifest.sha256 if manifest else None,
+            ATTR_DOWNLOAD_URL: manifest.download_url if manifest else None,
+            ATTR_RELEASED_AT: manifest.released_at if manifest else None,
+            "file_name": manifest.file_name if manifest else None,
+            "size": manifest.size if manifest else None,
+        }
+
+    async def async_install(self, version: str | None = None, backup: bool = False, **kwargs) -> None:
+        await self.coordinator.async_install_card_product(self._product)
 
 
 # Backwards compatible name
